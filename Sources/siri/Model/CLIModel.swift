@@ -74,10 +74,12 @@ struct CLIExecutor: LanguageModelExecutor {
     if !tools.isEmpty {
       let list = tools.map { "- \($0.name): \($0.description) Arguments, as JSON schema: "
         + String(decoding: (try? JSONEncoder().encode($0.parameters)) ?? Data(), as: UTF8.self) }
+      // "Never say a tool is unavailable": without it Codex answered half the time that the tool could not be used.
       system += "\n\nTools you can use:\n" + list.joined(separator: "\n")
-        + "\nTo use a tool, reply with nothing but one line per call: "
-        + #"<tool_call>{"name": "the tool's name", "arguments": {…}}</tool_call>"#
-        + ". The result comes back in the next message. You have no other tools: do not read files or run commands."
+        + "\nThese tools are available: this app runs them for you and sends back the result. To use one, reply with "
+        + #"nothing but one line per call: <tool_call>{"name": "the tool's name", "arguments": {…}}</tool_call>"#
+        + ". The result comes back in the next message. Never say a tool is unavailable: call it. "
+        + "You have no other tools: do not read files or run commands."
     }
     return (system, lines.joined(separator: "\n\n") + "\n\nAssistant:")
   }
@@ -108,8 +110,9 @@ struct CLIExecutor: LanguageModelExecutor {
       args = ["claude", "-p", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence",
               "--output-format", "text", "--system-prompt", system]
     case .codex:
+      // web_search off: with it, asked for the weather, Codex ran its own search (empty) instead of the app's tool.
       args = ["codex", "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config",
-              "--ignore-rules", "--color", "never", "-C", dir.path, "-o", replyFile.path]
+              "--ignore-rules", "-c", #"web_search="disabled""#, "--color", "never", "-C", dir.path, "-o", replyFile.path]
       input = system + "\n\n" + prompt  // codex exec has no separate system prompt
     }
     if !c.name.isEmpty { args += [c.program == .claude ? "--model" : "-m", c.name] }
