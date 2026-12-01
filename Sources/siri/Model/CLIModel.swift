@@ -94,6 +94,7 @@ struct CLIExecutor: LanguageModelExecutor {
 
   /// Runs the program once through a login shell, so it finds the PATH and the sign-in the user's Terminal has.
   /// Its own tools are off and it works in an empty folder that is removed afterwards. Stop ends it.
+  /// API keys in the environment are removed after the profile runs: both programs prefer a key to the subscription.
   static func run(_ c: Configuration, system: String, prompt: String) async throws -> String {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("oh-my-mac-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -115,7 +116,8 @@ struct CLIExecutor: LanguageModelExecutor {
 
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/bin/zsh")
-    p.arguments = ["-lc", #"exec "$@""#, "zsh"] + args  // arguments stay separate words: nothing is parsed by the shell
+    // Arguments stay separate words: nothing is parsed by the shell.
+    p.arguments = ["-lc", #"unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY CODEX_API_KEY; exec "$@""#, "zsh"] + args
     p.currentDirectoryURL = dir
     let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
     (p.standardInput, p.standardOutput, p.standardError) = (stdin, stdout, stderr)
