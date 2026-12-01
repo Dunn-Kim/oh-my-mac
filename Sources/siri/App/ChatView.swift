@@ -33,7 +33,7 @@ struct ChatView: View {
         HStack {
           Image(systemName: "questionmark.circle").foregroundStyle(.orange)
           VStack(alignment: .leading, spacing: 2) {
-            Text("Allow for this conversation?")
+            Text("Allow?")
             Text(question.text).font(.callout.monospaced()).foregroundStyle(.secondary).lineLimit(2)
           }
           Spacer()
@@ -64,7 +64,8 @@ struct ChatView: View {
         Text("Auto").tag(Mode.auto)
       }
       .pickerStyle(.segmented)
-      .help("Ask first: weather and web requests wait for Allow. Auto: they run without asking.")
+      .help("Ask first: every action waits for Allow. Auto: each kind of lookup asks once per conversation; "
+        + "changes to your calendar or reminders, and opening a page, ask every time.")
       .onChange(of: mode) { Permissions.mode = mode }
       Button("New Chat", systemImage: "square.and.pencil", action: newConversation)
         .keyboardShortcut("n")

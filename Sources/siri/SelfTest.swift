@@ -1,7 +1,7 @@
 import Foundation
 import FoundationModels
 
-/// `--selftest`: checks the logic behind language, web pages, the window, permissions, the calendar and local models.
+/// `--selftest`: checks the logic behind language, web pages, the window, permissions, calendar and reminders, and models.
 /// Needs no model and no network.
 @MainActor func runSelfTest() async {
   precondition(ReplyLanguage.detect("hi") == nil && ReplyLanguage.detect("ok") == nil, "short input must not be guessed")
@@ -24,17 +24,25 @@ import FoundationModels
     precondition(c.items.count == 3 && c.items[1].id == id)
     if case .answer(let text) = c.items[1].kind { precondition(text == "ab") } else { preconditionFailure("answer moved") }
   }
-  // Permissions: auto never asks. Two tools asking at once each get their own question, in order, and their own
-  // answer. A yes is remembered for the conversation.
+  // Permissions. Ask first asks every time. Auto asks once per kind of lookup in a conversation. Changes, and pages
+  // at an address the model chose, ask every time in both modes.
   do {
     let c = Conversation.shared
     func waitFor(_ n: Int) async {
       for _ in 0..<200 where c.pending.count < n { try? await Task.sleep(for: .milliseconds(5)) }
     }
-    Permissions.mode = .auto
-    let auto = await Permissions.refusal("auto", key: "a")
-    precondition(auto == nil)
+    /// One permission check, clicking `click` if it asks. Whether it asked, and whether the action may go ahead.
+    func check(_ key: String, everyTime: Bool = false, click: Bool = true) async -> (asked: Bool, allowed: Bool) {
+      let t = Task { await Permissions.refusal(key, key: key, everyTime: everyTime) }
+      await waitFor(1)
+      let asked = !c.pending.isEmpty
+      if asked { c.answerPending(click) }
+      return (asked, await t.value == nil)
+    }
     Permissions.mode = .manual
+    let m1 = await check("weather"), m2 = await check("weather"), m3 = await check("web", click: false)
+    precondition(m1 == (true, true) && m2 == (true, true) && m3 == (true, false), "Ask first asks every time")
+    // Two tools asking at once each get their own question, in order, and their own answer.
     let one = Task { await Permissions.refusal("one", key: "k1") }
     await waitFor(1)
     let two = Task { await Permissions.refusal("two", key: "k2") }
@@ -44,20 +52,14 @@ import FoundationModels
     c.answerPending(true)
     let (r1, r2) = (await one.value, await two.value)
     precondition(r1?.hasPrefix("The user did not allow this") == true && r2 == nil, "each question gets its own answer")
-    let again = await Permissions.refusal("again", key: "k2")
-    precondition(again == nil, "a yes is remembered")
-    // An address the model chose is asked about every time, even in auto mode, and the yes is not remembered.
     Permissions.mode = .auto
-    let fetch1 = Task { await Permissions.refusal("fetch: x", key: "fetch", everyTime: true) }
-    await waitFor(1)
-    precondition(c.pending.map(\.text) == ["fetch: x"], "auto mode must still ask before fetch")
-    c.answerPending(true)
-    let fetchAllowed = await fetch1.value
-    let fetch2 = Task { await Permissions.refusal("fetch: y", key: "fetch", everyTime: true) }
-    await waitFor(1)
-    precondition(fetchAllowed == nil && c.pending.count == 1, "a yes for fetch must not be remembered")
-    c.answerPending(false)
-    _ = await fetch2.value
+    let a1 = await check("calendar", click: false), a2 = await check("calendar"), a3 = await check("calendar")
+    precondition(a1 == (true, false) && a2 == (true, true) && a3 == (false, true), "auto asks once per lookup; a no is not kept")
+    let w1 = await check("calendar-add", everyTime: true), w2 = await check("calendar-add", everyTime: true)
+    precondition(w1 == (true, true) && w2 == (true, true), "auto mode asks before every change")
+    Permissions.forgetApprovals()
+    let a4 = await check("calendar")
+    precondition(a4.asked, "New Chat forgets approvals")
     Permissions.mode = .manual
     Permissions.forgetApprovals()
   }
@@ -89,6 +91,34 @@ import FoundationModels
   let ev = CalendarTool.line(start: noon, end: noon.addingTimeInterval(3600), allDay: false, title: "치과", location: "강남")
   precondition(ev.hasSuffix(" 12:00-13:00 치과 (강남)"), ev)
   precondition(CalendarTool.line(start: noon, end: noon, allDay: true, title: "휴가", location: nil).hasSuffix(" all day 휴가"))
+  // Adding: a day with a time. The day still comes from `firstDay`, which knows weekends; no day means ask the user.
+  func at(_ hour: Int, _ d: Date) -> Date { cal.date(bySettingHour: hour, minute: 0, second: 0, of: d)! }
+  let three = CalendarTool.moment("내일 오후 3시")!, span = CalendarTool.moment("내일 3시부터 5시까지")!
+  precondition(three.hasTime && three.date == at(15, day(1)) && span.date == at(15, day(1)) && span.duration == 7200)
+  precondition(CalendarTool.moment("이번 주말 오후 3시")?.date == at(15, saturday) && CalendarTool.moment("tomorrow 9am")?.date == at(9, day(1)))
+  let friday = CalendarTool.moment("금요일")!
+  precondition(!friday.hasTime && cal.component(.weekday, from: friday.date) == 6 && friday.date == cal.startOfDay(for: friday.date))
+  precondition(CalendarTool.moment("") == nil && CalendarTool.moment("회의") == nil, "no day: ask the user")
+  // A time with no day is on the event's own day; 1 to 6 o'clock is afternoon unless the words say morning.
+  precondition(CalendarTool.moment("3시로", on: at(10, day(3)))?.date == at(15, day(3)) && CalendarTool.moment("3시")?.date == at(15, today))
+  precondition(CalendarTool.moment("새벽 3시")?.date == at(3, today) && CalendarTool.moment("오전 10시 반")?.date == at(10, today) + 1800)
+  // The event the user means: either title holds the other.
+  precondition(CalendarTool.matches("치과", "치과 예약") && CalendarTool.matches("팀 회의", "회의") && CalendarTool.matches("x", ""))
+  precondition(!CalendarTool.matches("강남 치과", "치과 예약") && !CalendarTool.matches("", "치과"))
+  // Changing: a new day keeps the time and the length; a new time keeps the length; an all-day event gets an hour.
+  let nine = at(9, today)
+  let toFriday = CalendarTool.moved(start: nine, end: nine + 1800, allDay: false, to: friday)
+  precondition(toFriday.0 == at(9, friday.date) && toFriday.1 == toFriday.0 + 1800 && !toFriday.2)
+  let toThree = CalendarTool.moved(start: nine, end: nine + 1800, allDay: false, to: three)
+  precondition(toThree.0 == three.date && toThree.1 == three.date + 1800)
+  let allDayToThree = CalendarTool.moved(start: today, end: today + 86399, allDay: true, to: three)
+  precondition(allDayToThree.1 == three.date + 3600 && !allDayToThree.2)
+  // Reminders: a due time is kept to the minute, a due day without one has no hour.
+  precondition(RemindersTool.line(title: "우유", due: nil) == "우유" && RemindersTool.components(friday).hour == nil)
+  precondition(RemindersTool.line(title: "우유", due: RemindersTool.components(three)).hasSuffix(" 15:00"))
+  // The actions reach server and subscription models through the tool's JSON schema.
+  let schema = String(decoding: try! JSONEncoder().encode(Transcript.ToolDefinition(tool: CalendarTool()).parameters), as: UTF8.self)
+  precondition(["list", "add", "change", "delete"].allSatisfy(schema.contains), schema)
   // A promise to check, with no tool call, gets a follow-up. Answers and refusals do not.
   for r in ["내일 일정 확인해볼게요.", "내일 일정 확인해 드릴게요. 캘린더에서 찾아보겠습니다.", "일정을 가져오겠습니다.", "I'll check your calendar."] {
     precondition(Chat.onlyPromises(r), "promise: \(r)")
@@ -96,6 +126,11 @@ import FoundationModels
   for r in ["내일 일정은 없습니다.", "일정을 확인할 수 없었습니다.", "서울은 맑고 10°C입니다."] {
     precondition(!Chat.onlyPromises(r), "answer: \(r)")
   }
+  // A change claimed with no tool call gets a follow-up too: nothing was changed.
+  for r in ["내일 치과 일정을 취소했습니다.", "취소 요청을 처리했습니다.", "알람을 맞췄어요.", "미리 알림에 추가해 드렸습니다.", "I've added it to your calendar."] {
+    precondition(Chat.claimsDone(r), "claimed: \(r)")
+  }
+  for r in ["내일 일정은 없습니다.", "추가할 수 없었습니다.", "서울은 맑습니다."] { precondition(!Chat.claimsDone(r), "answer: \(r)") }
   // An AI service gets the user's key as a bearer token; a local server gets no header at all.
   precondition(ServerModel.request(URL(string: "https://x/v1/models")!, key: "sk-1", timeout: 5)
     .value(forHTTPHeaderField: "Authorization") == "Bearer sk-1")

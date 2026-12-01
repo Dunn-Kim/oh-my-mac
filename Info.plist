@@ -26,7 +26,9 @@
 		<true/>
 	</dict>
 	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>Oh My Mac reads your events when you ask about your schedule. It does not change them.</string>
+	<string>Oh My Mac reads your events when you ask about your schedule, and adds, changes or deletes one only after you click Allow.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Oh My Mac reads your reminders when you ask, and adds, changes or deletes one only after you click Allow.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 </dict>

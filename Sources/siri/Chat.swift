@@ -39,7 +39,9 @@ func modelLabel() -> String {
       + "Korean question, Korean answer. English question, English answer. "
       + "You know the current date and time: \(Date().formatted(date: .complete, time: .shortened)). "
       + "Answer general knowledge, math, conversions, writing and coding questions normally and fully. "
-      + "For weather always use the weather tool. For the user's schedule or events use the calendar tool. "
+      + "For weather always use the weather tool. For the user's schedule or events use the calendar tool, "
+      + "for to-dos, reminders (미리 알림) and alarms the reminders tool. Both tools also add, change and delete. "
+      + "Never say something was added, changed or deleted unless the tool said so. "
       + "For news, live prices, menus, scores or anything recent, use "
       + "web_search. Answer in full sentences with the facts the tools return, numbers exactly as given, "
       + "never with only a link. If a tool is denied or fails, say you could not check. Never make up such facts. "
@@ -129,8 +131,19 @@ func modelLabel() -> String {
     reply.range(of: #"(확인|찾아|알아|가져)\S*\s?(볼게|드릴게|보겠|오겠|드리겠)|I('ll| will) (check|look)"#, options: .regularExpression) != nil
   }
 
-  /// Replies that are not answers get one automatic follow-up: a promise to check, or only a link.
+  /// "취소했습니다" with no tool call: asked to cancel an event, the on-device model said it had, without a tool.
+  static func claimsDone(_ reply: String) -> Bool {
+    reply.range(of: #"(추가|등록|삭제|취소|변경|수정|설정|저장|처리)\S*\s?(했|됐|되었|드렸|완료)|맞췄|옮겼|지웠|넣었|만들었|I('ve| have) (added|deleted|removed|changed|set|cancell?ed|moved|created)"#,
+                options: .regularExpression) != nil
+  }
+
+  /// Replies that are not answers get one automatic follow-up: a change claimed but not made, a promise to check,
+  /// or only a link.
   private func followUp(for reply: String, usedTool: Bool) -> (notice: String, prompt: String)? {
+    if !usedTool, Chat.claimsDone(reply) {
+      return ("the model said it was done without using a tool, asking it to do it",
+              "You did not call any tool, so nothing was changed. Call the tool now, or say you could not do it.")
+    }
     if !usedTool, Chat.onlyPromises(reply) {
       return ("the model only said it would check, asking it to do it",
               "You only said you would check. Call the tool now and answer with what it returns.")

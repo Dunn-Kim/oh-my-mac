@@ -30,14 +30,14 @@ Read the one file that owns the concern. Each file starts with a comment saying 
 | Entry point, `--selftest`, `--ask`, saved `settings`, the model chosen at launch, switching model, New Chat | `App/OhMyMacApp.swift` |
 | The chat window: messages, permission bar, input, Stop, toolbar | `App/ChatView.swift` |
 | The Settings window: reply language, model | `App/SettingsView.swift` |
-| A turn: system instructions, streaming, follow-ups (promise only, link only), context overflow. The shared `model` | `Chat.swift` |
+| A turn: system instructions, streaming, follow-ups (promise only, change claimed without a tool, link only), context overflow. The shared `model` | `Chat.swift` |
 | Every line the window shows (`step`, `notice`, `info`, `answer`, `status`), the permission question | `Console/Console.swift` |
 | Permission modes (Ask first, Auto), what asks for confirmation | `Permissions/Permissions.swift` |
 | Reply language: detection, translation, the saved setting | `Language/ReplyLanguage.swift` |
 | The bring-your-own-model bridge (local LLM or AI service, OpenAI-compatible API), API key in the keychain | `Model/ServerModel.swift` |
 | Subscription models through `claude -p` / `codex exec`: prompt-based tool calls, the locked-down process | `Model/CLIModel.swift` |
 | Which tools a session gets, the result size cap, per-call bookkeeping | `Tools/ToolSupport.swift` |
-| `calendar` (EventKit, read only) | `Tools/CalendarTool.swift` |
+| `calendar` `reminders` (EventKit): list, add, change, delete; reading the user's day and time words | `Tools/CalendarTool.swift` |
 | `web_search` `fetch` | `Tools/WebTools.swift` |
 | HTTP, HTML to text, extracting facts from a page | `Tools/Web.swift` |
 | `weather` | `Tools/WeatherTool.swift` |
@@ -47,8 +47,10 @@ Read the one file that owns the concern. Each file starts with a comment saying 
 ## Rules
 
 - Every tool body runs inside `ToolSupport.run { }` and awaits `Permissions.refusal(...)` before it changes
-  anything, uses the network, or reads private data (calendar). Sending to an address the model chose passes
-  `everyTime: true` (asked even in auto mode). Refusals tell the model it got no result: before that it guessed.
+  anything, uses the network, or reads private data (calendar, reminders). Anything that changes the user's data, or
+  sends to an address the model chose, passes `everyTime: true`: asked in both modes, never remembered. Lookups ask
+  every time in Ask first and once per conversation in Auto. Refusals tell the model it got no result: before that
+  it guessed.
   Why: that is the only place permission modes and call counting are applied.
 - Everything shown in the window goes through `Console`. Tools call it from any thread; it queues each change
   onto the main thread in order. Why: lines must appear in the order things happened.
@@ -58,6 +60,9 @@ Read the one file that owns the concern. Each file starts with a comment saying 
 - A tool that needs a date takes the user's own words for it and turns them into a date in code (`NSDataDetector`
   reads Korean and English). Why: the model counted days wrong; with a date list in the instructions it answered
   from the list without calling the tool; and concrete examples in a `@Guide` were copied as the answer.
+- A tool that changes an existing item takes the user's words for it (its day, a word of its title) and finds it
+  in code; several matches go back as a list to ask about. Why: asked to list first and pass a number, the on-device
+  model never called the tool. A change asks again, showing the item it found.
 - New tool: add the struct in `Tools/`, list it in `ToolSupport.tools()`. Keep the set small: with 16 tools the
   on-device model picked the wrong tool for requests it handled with 8. A tool that reads private data needs a usage string in
   `Info.plist`.
