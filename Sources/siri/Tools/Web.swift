@@ -6,7 +6,22 @@ enum Web {
   static func get(_ url: URL) async throws -> String {
     var req = URLRequest(url: url, timeoutInterval: 15)
     req.setValue("Mozilla/5.0 (Macintosh)", forHTTPHeaderField: "User-Agent")  // no user data beyond the URL itself
-    return String(decoding: try await URLSession.shared.data(for: req).0, as: UTF8.self)
+    let (data, response) = try await URLSession.shared.data(for: req)
+    return decode(data, charset: response.textEncodingName)
+  }
+
+  /// Page bytes as text in the page's own encoding: the HTTP header's, else its <meta charset>, else UTF-8.
+  /// Some Korean sites still send EUC-KR, which read as UTF-8 is garbage.
+  static func decode(_ data: Data, charset: String?) -> String {
+    let head = String(decoding: data.prefix(2048), as: UTF8.self)
+    if let name = charset ?? captures(#"(?i)<meta[^>]+charset=["']?([\w-]+)"#, in: head).first?.first {
+      let cf = CFStringConvertIANACharSetNameToEncoding(name as CFString)
+      if cf != kCFStringEncodingInvalidId,
+         let text = String(data: data, encoding: String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cf))) {
+        return text
+      }
+    }
+    return String(decoding: data, as: UTF8.self)
   }
 
   static func plainText(_ html: String) -> String {

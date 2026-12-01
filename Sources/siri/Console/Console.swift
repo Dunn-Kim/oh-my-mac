@@ -1,58 +1,93 @@
 import Foundation
+import Observation
 
-/// Everything that is printed. Screen layout, so the three voices are never confused:
-///   ❯ question      bold, after a rule            (the user)
-///     ⎿ action      dim, indented                 (what the program and tools are doing)
-///   ● answer        plain text after a blank line (the model)
+/// Everything shown in the chat window goes through here, so the three voices are never confused:
+///   the user's question, the program's own lines (actions, notices, progress), and the model's answer.
+/// Tools call these from any thread. Each call is queued onto the main thread in order, so lines appear in the
+/// order they happened.
 enum Console {
-  static let tty = isatty(STDIN_FILENO) != 0 && isatty(STDOUT_FILENO) != 0
   nonisolated(unsafe) static var steps = 0  // actions shown during the current turn
-  nonisolated(unsafe) private static var statusShown = false
 
-  /// Wraps text in an ANSI style on a terminal; plain text when piped.
-  static func style(_ code: String, _ text: String) -> String { tty ? "\u{1B}[\(code)m\(text)\u{1B}[0m" : text }
-  static func dim(_ text: String) -> String { style("2", text) }
+  /// Transient progress note ("thinking…"); replaced by the next one, removed by `clearStatus`.
+  static func status(_ text: String) { onMain { $0.status = text } }
+  static func clearStatus() { onMain { $0.status = nil } }
 
-  /// Transient one-line progress note ("thinking…"); erased by the next real output. Terminal only.
-  static func status(_ text: String) {
-    guard tty else { return }
-    clearStatus()
-    print(dim("  ⎿ \(text)"), terminator: "")
-    fflush(stdout)
-    statusShown = true
-  }
-
-  static func clearStatus() {
-    guard statusShown else { return }
-    print("\r\u{1B}[2K", terminator: "")
-    statusShown = false
-  }
-
-  /// Permanent system line for an action the model takes. Extra lines (diffs, previews) are indented under it.
+  /// Permanent line for an action the model takes. Extra lines (diffs, previews) stay under it.
   static func step(_ what: String, sub: Bool = false) {
-    clearStatus()
     steps += 1
-    let lines = what.split(separator: "\n", omittingEmptySubsequences: false)
-    print(dim((sub ? "      " : "  ⎿ ") + lines[0]))
-    for l in lines.dropFirst() { print(dim("      " + l)) }
+    onMain { $0.add(.step(what, sub: sub)) }
   }
 
   /// System message that is not an action: blocks, denials, resets, errors.
-  static func notice(_ text: String, color: String = "33") {
-    clearStatus()
-    print(style(color, "    ! \(text)"))
+  static func notice(_ text: String, error: Bool = false) { onMain { $0.add(.notice(text, error: error)) } }
+
+  /// Quiet line, for the step count and time after an answer.
+  static func info(_ text: String) { onMain { $0.add(.info(text)) } }
+
+  /// Shows the answer so far. Every call with the same `id` replaces the text of that one answer.
+  static func answer(_ text: String, id: UUID) { onMain { $0.setAnswer(text, id: id) } }
+
+  /// Asks a yes/no question with buttons in the window and waits for the click. Questions asked at the same time
+  /// (the model can call two tools at once) wait in line.
+  static func confirm(_ question: String) async -> Bool {
+    await withCheckedContinuation { reply in onMain { $0.ask(question, reply: reply) } }
   }
 
-  /// Asks a yes/no question on the terminal. Anything but y is a no.
-  static func confirm(_ question: String) -> Bool {
-    print(style("33", "    ? \(question) [y/N] "), terminator: "")
-    fflush(stdout)
-    return readLine()?.lowercased().hasPrefix("y") ?? false
-  }
-
-  /// SIRI_DEBUG=1 shows what a tool handed back to the model.
+  /// SIRI_DEBUG=1 shows what a tool handed back to the model. Not an action, so not counted in `steps`.
   static func debug(_ result: String) -> String {
-    if ProcessInfo.processInfo.environment["SIRI_DEBUG"] != nil { print(dim("      [tool result] " + result)) }
+    if ProcessInfo.processInfo.environment["SIRI_DEBUG"] != nil { onMain { $0.add(.step("[tool result] " + result, sub: true)) } }
     return result
   }
+
+  private static func onMain(_ change: @escaping @MainActor (Conversation) -> Void) {
+    DispatchQueue.main.async { MainActor.assumeIsolated { change(Conversation.shared) } }
+  }
+}
+
+/// What the chat window shows. Changed only through `Console`, and by the window for the user's own lines.
+@MainActor @Observable final class Conversation {
+  static let shared = Conversation()
+
+  enum Kind {
+    case user(String)
+    case step(String, sub: Bool)
+    case notice(String, error: Bool)
+    case info(String)
+    case answer(String)
+  }
+  struct Item: Identifiable { let id: UUID; var kind: Kind }
+  struct Question { let text: String; let reply: CheckedContinuation<Bool, Never> }
+
+  var items: [Item] = []
+  var revision = 0        // bumped on every change to `items`, so the window can follow the newest line
+  var status: String?
+  var pending: [Question] = []  // permission questions waiting for a click, shown one at a time
+  var busy = false        // a turn is running
+  var modelLabel = ""
+  var headless = false    // no window to click in (--ask): every permission question is a no
+
+  func add(_ kind: Kind) {
+    items.append(Item(id: UUID(), kind: kind))
+    revision += 1
+  }
+
+  func setAnswer(_ text: String, id: UUID) {
+    if let i = items.lastIndex(where: { $0.id == id }) { items[i].kind = .answer(text) }
+    else { items.append(Item(id: id, kind: .answer(text))) }
+    revision += 1
+  }
+
+  func ask(_ question: String, reply: CheckedContinuation<Bool, Never>) {
+    if headless { return reply.resume(returning: false) }
+    pending.append(Question(text: question, reply: reply))
+  }
+
+  /// The user's click on the first waiting question.
+  func answerPending(_ yes: Bool) {
+    guard !pending.isEmpty else { return }
+    pending.removeFirst().reply.resume(returning: yes)
+  }
+
+  /// Stop: every waiting question is a no, or the turn would wait forever.
+  func denyAll() { while !pending.isEmpty { answerPending(false) } }
 }

@@ -14,7 +14,7 @@ struct WeatherTool: Tool {
       let city = a.city.trimmingCharacters(in: .whitespaces)
       let path = city.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ""
       let what = "weather (wttr.in): \(city.isEmpty ? "current location, found from your IP address" : city)"
-      if let no = Permissions.refusal(what, key: "weather", kind: .net) { return no }
+      if let no = await Permissions.refusal(what, key: "weather") { return no }
       Console.status("getting weather…")
       var req = URLRequest(url: URL(string: "https://wttr.in/\(path)?format=j1")!, timeoutInterval: 15)
       req.setValue("curl/8", forHTTPHeaderField: "User-Agent")

@@ -1,41 +1,50 @@
 import Foundation
 import FoundationModels
 
-/// The on-device model every session and helper call uses.
-let model = SystemLanguageModel(guardrails: .permissiveContentTransformations)
+/// Apple's on-device model: the default, and the fallback when the user's own model server is not running.
+let appleModel = SystemLanguageModel(guardrails: .permissiveContentTransformations)
+/// The model every session and helper call uses: Apple's, or one the user downloaded (chosen in Settings).
+nonisolated(unsafe) var model: any LanguageModel = appleModel
+
+/// The current model, as the window subtitle and Settings show it.
+func modelLabel() -> String {
+  if let m = model as? ServerModel { return "\(m.name) · \(m.url.absoluteString)" }
+  if let m = model as? CLIModel { return m.label }
+  return "\(appleModel.variant.displayName) · context \(appleModel.contextSize)"
+}
 
 /// One conversation with the model: owns the session and runs a user turn from prompt to printed answer.
 @MainActor final class Chat {
-  private let code: Bool
-  private var session: LanguageModelSession
-
-  init(code: Bool) {
-    self.code = code
-    session = Chat.newSession(code: code)
-  }
+  private var session = Chat.newSession()
 
   /// Forgets the conversation.
-  func reset() { session = Chat.newSession(code: code) }
+  func reset() { session = Chat.newSession() }
 
-  private static func newSession(code: Bool) -> LanguageModelSession {
-    LanguageModelSession(model: model, tools: ToolSupport.tools(code: code), instructions: instructions(code: code))
+  private static func newSession() -> LanguageModelSession {
+    LanguageModelSession(model: model, dynamicInstructions: Setup())
   }
 
-  private static func instructions(code: Bool) -> String {
-    code
-      ? "You are a coding agent working inside a project directory. Use the tools to inspect and change files, "
-        + "one call at a time. Give file paths relative to the project directory. Read a file before editing it. "
-        + "Make every change yourself with the tools: never ask the user to confirm and never just describe the fix. "
-        + "When the task is done, reply with a short final answer."
-      : "You are a helpful assistant on this Mac. Always reply in the language of the user's latest message: "
-        + "Korean question, Korean answer. English question, English answer. "
-        + "You know the current date and time: \(Date().formatted(date: .complete, time: .shortened)). "
-        + "Answer general knowledge, math, conversions, writing and coding questions normally and fully. "
-        + "For weather always use the weather tool. For news, live prices, menus, scores or anything recent, use "
-        + "web_search. Answer in full sentences with the facts the tools return, numbers exactly as given, "
-        + "never with only a link. If a tool is denied or fails, say you could not check. Never make up such facts. "
-        + "When the answer lists several items, put each item on its own line starting with a dash. "
-        + "Do not use the tools for greetings, general knowledge or math."
+  /// Instructions and tools, built again for every request (checked: the framework re-reads `body` each time).
+  /// A conversation can stay open for days, so the date and time in the instructions must be the current ones.
+  /// Not in the prompt: with a date line there, the model repeated it at the top of its answers.
+  private struct Setup: DynamicInstructions {
+    var body: some DynamicInstructions {
+      Instructions(Chat.instructions())
+      ToolSupport.tools()
+    }
+  }
+
+  nonisolated private static func instructions() -> String {
+    "You are a helpful assistant on this Mac. Always reply in the language of the user's latest message: "
+      + "Korean question, Korean answer. English question, English answer. "
+      + "You know the current date and time: \(Date().formatted(date: .complete, time: .shortened)). "
+      + "Answer general knowledge, math, conversions, writing and coding questions normally and fully. "
+      + "For weather always use the weather tool. For the user's schedule or events use the calendar tool. "
+      + "For news, live prices, menus, scores or anything recent, use "
+      + "web_search. Answer in full sentences with the facts the tools return, numbers exactly as given, "
+      + "never with only a link. If a tool is denied or fails, say you could not check. Never make up such facts. "
+      + "When the answer lists several items, put each item on its own line starting with a dash. "
+      + "Do not use the tools for greetings, general knowledge or math."
   }
 
   /// Runs one turn. `nudged` marks an automatic follow-up of ours, which may not trigger another one.
@@ -47,16 +56,18 @@ let model = SystemLanguageModel(guardrails: .permissiveContentTransformations)
       ReplyLanguage.begin(question: prompt)
     }
     // No "reply in X" is added to the prompt: with it the model stopped calling tools and echoed the question.
-    let sent = Permissions.mode == .plan
-      ? "[Plan mode: do not change or run anything. Read the files you need, then reply with a short numbered plan "
-        + "of the exact changes you would make.]\n" + prompt
-      : prompt
     Console.status("thinking…")
     do {
-      let reply = try await streamReply(to: sent, language: ReplyLanguage.current)
-      if Console.tty, Console.steps > 0, !nudged || ToolSupport.calls > callsBefore {
+      let reply = try await streamReply(to: prompt, language: ReplyLanguage.current)
+      if Task.isCancelled {  // a stopped stream can end without throwing
+        Console.notice("stopped")
+        return
+      }
+      // A thinking model (qwen3) sometimes spends its whole reply on reasoning, which is not shown.
+      if reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Console.notice("the model gave no answer; ask again") }
+      if Console.steps > 0, !nudged || ToolSupport.calls > callsBefore {
         let seconds = Int(Date().timeIntervalSince(started).rounded())
-        print(Console.dim("  (\(Console.steps) step\(Console.steps == 1 ? "" : "s"), \(seconds)s)"))
+        Console.info("\(Console.steps) step\(Console.steps == 1 ? "" : "s"), \(seconds)s")
       }
       if !nudged, let nudge = followUp(for: reply, usedTool: ToolSupport.calls > callsBefore) {
         Console.notice(nudge.notice)
@@ -65,29 +76,29 @@ let model = SystemLanguageModel(guardrails: .permissiveContentTransformations)
     } catch {
       Console.clearStatus()
       let e = "\(error)"
-      if e.lowercased().contains("context") {
+      if error is CancellationError || Task.isCancelled {
+        Console.notice("stopped")
+      } else if e.lowercased().contains("context") {
         // ponytail: full reset on overflow; summarize old turns instead if long sessions matter
         reset()
-        Console.notice("context \(model.contextSize) tokens full: conversation reset, ask again")
+        Console.notice("context full: conversation reset, ask again")
       } else {
-        Console.notice("error: \(e)", color: "31")
+        Console.notice("error: \(e)", error: true)
       }
     }
   }
 
-  /// Streams the answer to the screen and returns it. A reply in the wrong language is held back and translated.
+  /// Streams the answer to the window and returns it. A reply in the wrong language is held back and translated.
   private func streamReply(to prompt: String, language target: String?) async throws -> String {
     var reply = ""
     var shown = 0
     var checked = target == nil  // whether the reply's language has been judged yet
     var wrong = false            // reply is in another language: hide it and translate at the end
-    func show(_ raw: String) {
-      let text = Console.tty ? Console.layout(raw) : raw
+    let id = UUID()
+    func show(_ text: String) {
       guard text.count > shown else { return }
       Console.clearStatus()
-      if shown == 0 { print(Console.tty ? "\n\(Console.style("36", "●")) " : "", terminator: "") }
-      print(text.dropFirst(shown), terminator: "")
-      fflush(stdout)
+      Console.answer(text, id: id)
       shown = text.count
     }
     for try await part in session.streamResponse(to: prompt) {
@@ -109,19 +120,21 @@ let model = SystemLanguageModel(guardrails: .permissiveContentTransformations)
     }
     show(reply)
     Console.clearStatus()
-    print()
     return reply
   }
 
-  /// Replies that are not real answers get one automatic follow-up.
+  /// "확인해 볼게요" with no tool call: the on-device model often says it will look and stops there
+  /// ("내일 일정 있어?" got this 3 times out of 3).
+  static func onlyPromises(_ reply: String) -> Bool {
+    reply.range(of: #"(확인|찾아|알아|가져)\S*\s?(볼게|드릴게|보겠|오겠|드리겠)|I('ll| will) (check|look)"#, options: .regularExpression) != nil
+  }
+
+  /// Replies that are not answers get one automatic follow-up: a promise to check, or only a link.
   private func followUp(for reply: String, usedTool: Bool) -> (notice: String, prompt: String)? {
-    // The model often prints a code block and claims the change is made without calling a tool.
-    // ponytail: keyed on a code fence; a planner/checklist loop is the real fix
-    if code, !usedTool, reply.contains("```") {
-      return ("no tool was used, asking the model to apply it",
-              "You only described it. Nothing was changed or run. Do it now by calling the tools.")
+    if !usedTool, Chat.onlyPromises(reply) {
+      return ("the model only said it would check, asking it to do it",
+              "You only said you would check. Call the tool now and answer with what it returns.")
     }
-    // A bare link is not an answer.
     let words = reply.replacingOccurrences(of: "\\[?\\(?https?://\\S+", with: "", options: .regularExpression)
     if reply.contains("http"), words.trimmingCharacters(in: .whitespacesAndNewlines).count < 20 {
       return ("link only, asking the model for an actual answer",

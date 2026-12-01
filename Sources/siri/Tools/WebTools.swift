@@ -20,7 +20,7 @@ struct SearchTool: Tool {
       var c = URLComponents(string: "https://html.duckduckgo.com/html/")!
       c.queryItems = [URLQueryItem(name: "q", value: a.query)]
       let what = "web search (DuckDuckGo, then opens the top results): \(a.query)"
-      if let no = Permissions.refusal(what, key: "web", kind: .net) { return no }
+      if let no = await Permissions.refusal(what, key: "web") { return no }
       Console.status("searching…")
       guard let html = try? await Web.get(c.url!) else { return "Error: search request failed." }
       let titles = Web.captures("class=\"result__a\" href=\"([^\"]+)\"[^>]*>(.*?)</a>", in: html)
@@ -56,7 +56,7 @@ struct FetchTool: Tool {
       guard let url = URL(string: a.url), url.scheme == "https" || url.scheme == "http", url.host != nil else {
         return "Error: not a valid http(s) URL."
       }
-      if let no = Permissions.refusal("fetch: \(url.absoluteString)", key: "web", kind: .net) { return no }
+      if let no = await Permissions.refusal("fetch: \(url.absoluteString)", key: "fetch", everyTime: true) { return no }
       Console.status("loading page…")
       guard let html = try? await Web.get(url) else { return "Error: could not load the page." }
       return Console.debug(await Web.extract(from: Web.plainText(html), answering: a.question))

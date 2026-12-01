@@ -1,13 +1,23 @@
+APP := Oh My Mac.app
+BIN := $(APP)/Contents/MacOS/OhMyMac
 SOURCES := $(shell find Sources -name '*.swift')
 
-siri: $(SOURCES)
-	xcrun swiftc -O $(SOURCES) -o $@
+# A plain app bundle built with swiftc: no Xcode project. Signed ad hoc so macOS runs it on this Mac.
+app: $(SOURCES) Info.plist
+	mkdir -p "$(APP)/Contents/MacOS"
+	cp Info.plist "$(APP)/Contents/Info.plist"
+	xcrun swiftc -O -parse-as-library $(SOURCES) -o "$(BIN)"
+	codesign --force --sign - "$(APP)"
 
-test: siri
-	./siri selftest
+test: app
+	"$(BIN)" --selftest
 
-install: siri
-	mkdir -p $(HOME)/.local/bin
-	ln -sf $(CURDIR)/siri $(HOME)/.local/bin/siri
+run: app
+	open "$(APP)"
 
-.PHONY: test install
+install: app
+	mkdir -p "$(HOME)/Applications"
+	rm -rf "$(HOME)/Applications/$(APP)"
+	cp -R "$(APP)" "$(HOME)/Applications/"
+
+.PHONY: app test run install
