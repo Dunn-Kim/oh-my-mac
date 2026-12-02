@@ -55,6 +55,15 @@ import FoundationModels
     Permissions.mode = .auto
     let a1 = await check("calendar", click: false), a2 = await check("calendar"), a3 = await check("calendar")
     precondition(a1 == (true, false) && a2 == (true, true) && a3 == (false, true), "auto asks once per lookup; a no is not kept")
+    // Two lookups of one kind at the same moment share one question.
+    let s1 = Task { await Permissions.refusal("web 1", key: "web") }
+    await waitFor(1)
+    let s2 = Task { await Permissions.refusal("web 2", key: "web") }
+    try? await Task.sleep(for: .milliseconds(50))
+    precondition(c.pending.map(\.text) == ["web 1"], "one question for two lookups of one kind")
+    c.answerPending(true)
+    let (sr1, sr2) = (await s1.value, await s2.value)
+    precondition(sr1 == nil && sr2 == nil, "both go ahead on one yes")
     let w1 = await check("calendar-add", everyTime: true), w2 = await check("calendar-add", everyTime: true)
     precondition(w1 == (true, true) && w2 == (true, true), "auto mode asks before every change")
     Permissions.forgetApprovals()

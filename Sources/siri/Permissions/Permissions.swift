@@ -11,6 +11,7 @@ enum Mode {
 @MainActor enum Permissions {
   static var mode = Mode.manual
   private static var allowed = Set<String>()  // kinds of lookup allowed earlier in this conversation (auto mode)
+  private static var asking: [String: Task<Bool, Never>] = [:]  // auto mode: the question waiting for each kind
 
   static func forgetApprovals() { allowed = [] }
 
@@ -20,8 +21,19 @@ enum Mode {
   /// and for sending to an address the model chose: a page it read could tell it to put the user's events there.
   static func refusal(_ what: String, key: String, everyTime: Bool = false) async -> String? {
     Console.step(what)
-    if !everyTime, mode == .auto, allowed.contains(key) { return nil }
-    guard await Console.confirm(what) else {
+    let once = !everyTime && mode == .auto
+    if once, allowed.contains(key) { return nil }
+    let yes: Bool
+    if once, let waiting = asking[key] {
+      // Two lookups of one kind at once (Seoul and Busan weather) share the question: it was asked twice.
+      yes = await waiting.value
+    } else {
+      let question = Task { await Console.confirm(what) }
+      if once { asking[key] = question }
+      yes = await question.value
+      if once { asking[key] = nil }
+    }
+    guard yes else {
       Console.notice("denied")
       return "The user did not allow this, so you got no result. Say you could not check. Do not guess."
     }
