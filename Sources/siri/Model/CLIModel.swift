@@ -111,8 +111,11 @@ struct CLIExecutor: LanguageModelExecutor {
               "--output-format", "text", "--system-prompt", system]
     case .codex:
       // web_search off: with it, asked for the weather, Codex ran its own search (empty) instead of the app's tool.
+      // shell_tool off: the read-only sandbox still lets it run commands and read any file (checked with `ls ~`), so a
+      // page it read could have it send the user's files to OpenAI. -c, not --disable: an unknown name there is fatal.
       args = ["codex", "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config",
-              "--ignore-rules", "-c", #"web_search="disabled""#, "--color", "never", "-C", dir.path, "-o", replyFile.path]
+              "--ignore-rules", "-c", #"web_search="disabled""#, "-c", "features.shell_tool=false",
+              "--color", "never", "-C", dir.path, "-o", replyFile.path]
       input = system + "\n\n" + prompt  // codex exec has no separate system prompt
     }
     if !c.name.isEmpty { args += [c.program == .claude ? "--model" : "-m", c.name] }
